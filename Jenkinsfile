@@ -6,12 +6,6 @@ pipeline {
     }
 
     stages {
-        stage('Checkout') {
-            steps {
-                checkout scm
-            }
-        }
-
         stage('Validate') {
             steps {
                 sh '''
@@ -43,16 +37,24 @@ pipeline {
                         passwordVariable: 'DOCKERHUB_TOKEN'
                     )
                 ]) {
-                    sh '''
-                        set +x
-                        echo "$DOCKERHUB_TOKEN" | docker login \
+                    sh '''#!/bin/bash
+                        set -euo pipefail
+
+                        export DOCKER_CONFIG="$(mktemp -d)"
+
+                        cleanup() {
+                            docker logout >/dev/null 2>&1 || true
+                            rm -rf "$DOCKER_CONFIG"
+                        }
+
+                        trap cleanup EXIT
+
+                        printf '%s' "$DOCKERHUB_TOKEN" | docker login \
                           --username "$DOCKERHUB_USER" \
                           --password-stdin
 
-                        docker push ${IMAGE_NAME}:${BUILD_NUMBER}
-                        docker push ${IMAGE_NAME}:latest
-
-                        docker logout
+                        docker push "${IMAGE_NAME}:${BUILD_NUMBER}"
+                        docker push "${IMAGE_NAME}:latest"
                     '''
                 }
             }
