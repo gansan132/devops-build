@@ -9,6 +9,7 @@ pipeline {
         stage('Validate') {
             steps {
                 sh '''
+                    set -e
                     test -f Dockerfile
                     test -f nginx/default.conf
                     test -f build/index.html
@@ -20,6 +21,7 @@ pipeline {
         stage('Build Production Image') {
             steps {
                 sh '''
+                    set -e
                     docker build \
                       -t ${IMAGE_NAME}:${BUILD_NUMBER} \
                       -t ${IMAGE_NAME}:latest \
@@ -59,14 +61,86 @@ pipeline {
                 }
             }
         }
+
+        stage('Deploy to Production') {
+            steps {
+                sh '''#!/bin/bash
+                    set -euo pipefail
+
+                    NEW_IMAGE="${IMAGE_NAME}:${BUILD_NUMBER}"
+                    CONTAINER_NAME="devops-build-prod"
+
+                    echo "Checking previous production container..."
+
+                    if ! docker inspect "$CONTAINER_NAME" >/dev/null 2>&1; then
+                        echo "ERROR: Existing production container not found."
+                        exit 1
+                    fi
+
+                    PREVIOUS_IMAGE_ID=$(docker inspect \
+                      --format '{{.Image}}' "$CONTAINER_NAME")
+
+                    echo "Previous image ID: $PREVIOUS_IMAGE_ID"
+                    echo "New image: $NEW_IMAGE"
+
+                    docker image inspect "$NEW_IMAGE" >/dev/null
+
+                    echo "Replacing production container..."
+
+                    docker rm -f "$CONTAINER_NAME"
+
+                    rollback() {
+                        echo "Deployment failed. Attempting rollback..."
+
+                        docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+
+                        docker run -d \
+                          --name "$CONTAINER_NAME" \
+                          -p 80:80 \
+                          --restart unless-stopped \
+                          "$PREVIOUS_IMAGE_ID"
+
+                        echo "Rollback container started."
+                    }
+
+                    if ! docker run -d \
+                        --name "$CONTAINER_NAME" \
+                        -p 80:80 \
+                        --restart unless-stopped \
+                        "$NEW_IMAGE"; then
+
+                        rollback
+                        exit 1
+                    fi
+
+                    echo "Checking production application..."
+
+                    for attempt in {1..10}; do
+                        if curl -fsS http://localhost/ >/dev/null; then
+                            echo "Production application is responding."
+                            docker ps --filter "name=$CONTAINER_NAME"
+                            exit 0
+                        fi
+
+                        echo "Health check attempt $attempt failed."
+                        sleep 3
+                    done
+
+                    echo "ERROR: New production deployment failed health check."
+
+                    rollback
+                    exit 1
+                '''
+            }
+        }
     }
 
     post {
         success {
-            echo 'Production image successfully published to Docker Hub.'
+            echo 'Production image built, pushed and deployed successfully.'
         }
         failure {
-            echo 'Production pipeline failed. Check the console output.'
+            echo 'Production pipeline failed. Check the console output and deployment status.'
         }
     }
 }
